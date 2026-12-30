@@ -15,7 +15,7 @@ function game(count = 10, songCount = 12) {
     ],
     songs: Array.from({ length: songCount }, (_, i) => ({ id: 'id' + i, title: 'Песня ' + i, duration: 2 }))
   };
-  const g = { teams: [], rounds: {} };
+  let g = { teams: [], rounds: {} };
   let now = 100000;
   const state = () => host(g, null, now);
   const command = (action, data = {}) => host(g, { action, turn: state().turn, ...data }, now, () => structuredClone(quiz));
@@ -23,6 +23,7 @@ function game(count = 10, songCount = 12) {
   const teams = Array.from({ length: count }, (_, i) => join('Команда ' + i));
   return {
     quiz, teams, join, state, command,
+    reload() { g = JSON.parse(JSON.stringify(g)); return state(); },
     start(kind, options) {
       command('start', { kind, revision: quiz.revision, ...options });
       return command('begin');
@@ -52,6 +53,7 @@ test('Правила ждут ведущего, скрывают задания 
     assert.throws(()=>submit(teams[0],0));
     assert.throws(()=>command('timer'));
     assert.throws(()=>command('play',{number:1,duration:2}));
+    assert.throws(()=>command('shuffle'));
     const first=command('begin');
     assert.equal(first.phase,phase);
     if(kind==='product') assert.equal(first.deadline-first.now,3000);
@@ -159,6 +161,43 @@ test('Десять команд получают общий порядок ва�
   assert.throws(() => submit(teams[0], 0, turn));
 });
 
+test('Перемешивание меняет только несыгранные номера и сохраняет карточки, отметки и историю', () => {
+  const {start, teams, view, command, tick, submit, reload} = game(2);
+  let board = start('bingo');
+  const cards = teams.map(t => view(t).card);
+  function shuffle() {
+    const before = structuredClone(board);
+    board = command('shuffle');
+    assert.notEqual(board.turn, before.turn);
+    assert.notDeepEqual(board.order, before.order);
+    assert.deepEqual([...board.order].sort(), [...before.order].sort());
+    for (const number of before.played) assert.equal(board.order[number-1], before.order[number-1]);
+    assert.deepEqual(board.history, before.history);
+    assert.deepEqual(board.ranking, before.ranking);
+    assert.deepEqual(teams.map(t => view(t).card), cards);
+    assert.throws(() => command('play', {turn:before.turn, number:1, duration:2}), /изменилось/);
+    assert.throws(() => command('shuffle', {turn:before.turn}), /изменилось/);
+    assert.deepEqual(reload(), board);
+  }
+  shuffle();
+  shuffle();
+  const marked = [];
+  for (const number of [8, 3, 10, 4, 5, 6, 7, 9, 11, 12, 2]) {
+    const title = board.songs.find(s=>s.id===board.order[number-1]).title;
+    command('play', {number, duration:2});
+    const index = cards[0].indexOf(title);
+    submit(teams[0], index);
+    marked.push(index);
+    board = tick(6000);
+    assert.deepEqual(board.history.bingo[0], {number, title});
+    if (board.played.length<=10) shuffle();
+    assert.deepEqual(view(teams[0]).marked, marked);
+  }
+  assert.throws(() => command('shuffle'), /два несыгранных/);
+  command('finish');
+  assert.throws(() => command('shuffle'));
+});
+
 test('Лото раздаёт карточки 3×4, считает линии и награждает 10 команд за полную карточку', () => {
   const { start, teams, view, submit, command, tick, results } = game();
   const { songs, order } = start('bingo');
@@ -174,10 +213,12 @@ test('Лото раздаёт карточки 3×4, считает линии �
     teams.forEach((t, i) => submit(t, cards[i].indexOf(title)));
     assert.throws(() => command('finish'));
     assert.equal(tick(1).phase, 'grace');
+    assert.equal(command('beat').fullCardPending, false);
     assert.throws(() => command('play', { number: number + 1, duration: 2 }));
     assert.equal(view(teams[0]).marked.length, number - 1);
     assert.deepEqual(view(teams[0]).claimed, expected.total.length ? ['row','column','total'] : []);
     const closed = tick(2000);
+    assert.equal(closed.fullCardPending, number===12);
     if (number === 12) expected.total = teams.map(t => t.name);
     else {
       for (const [i,card] of cards.entries()) {
@@ -192,16 +233,49 @@ test('Лото раздаёт карточки 3×4, считает линии �
       const state = view(team);
       assert.deepEqual(state.claimed, expected.total.length ? ['row','column','total'] : []);
       assert.equal(state.awards, undefined);
+      assert.equal(state.fullCardPending, undefined);
       assert.equal(state.ranking, undefined);
     }
   }
-  command('finish');
+  assert.equal(command('finish').fullCardPending, false);
   assert.equal(view(teams[0]).lotoDone,true);
   command('publish');
   assert.deepEqual(results().awards, expected);
   assert.equal(results().history.bingo[0].number,12);
   for (const t of results().ranking) {
     assert.equal(t.bingo, 6 + 3*4 + 2*5);
+  }
+});
+
+test('Продолжить после полной карточки можно один раз, повторный старт создаёт новое событие', () => {
+  const {start, teams:[team], command, tick, view, submit, reload} = game(1, 15);
+  for (const restart of [false,true]) {
+    const {songs, order, fullCardPending} = start('bingo', {restart});
+    assert.equal(fullCardPending, false);
+    assert.throws(() => command('continueLoto'));
+    const card = view(team).card;
+    const numbers = card.map(title => order.indexOf(songs.find(s=>s.title===title).id)+1);
+    for (const [i,number] of numbers.entries()) {
+      command('play', {number, duration:2});
+      submit(team,i);
+      tick(6000);
+    }
+    const pending = reload();
+    assert.equal(pending.fullCardPending,true);
+    assert.equal(pending.phase,'closed');
+    assert.deepEqual(pending.awards.total,[team.name]);
+    assert.throws(() => command('shuffle'));
+    if (!restart) {
+      const continued = command('continueLoto');
+      assert.notEqual(continued.turn,pending.turn);
+      assert.equal(reload().fullCardPending,false);
+      assert.throws(() => command('finish',{turn:pending.turn}), /изменилось/);
+      assert.throws(() => command('continueLoto'));
+    }
+    const number = order.findIndex((_,i)=>!numbers.includes(i+1))+1;
+    assert.equal(command('play',{number,duration:2}).fullCardPending,false);
+    assert.equal(tick(6000).fullCardPending,false);
+    assert.deepEqual(command('finish').ranking,pending.ranking);
   }
 });
 
@@ -223,7 +297,7 @@ test('На последней песне победитель получает �
 });
 
 test('Без полной карточки учитываются все линии до конца, без бонуса за максимум', () => {
-  const {start,teams:[a],view,submit,command,tick} = game(2);
+  const {start,teams:[a],view,submit,command,tick,state} = game(2);
   const {songs,order} = start('bingo');
   for (const [pos,title] of view(a).card.slice(0,11).entries()) {
     const number = order.indexOf(songs.find(s=>s.title===title).id)+1;
@@ -231,6 +305,7 @@ test('Без полной карточки учитываются все лин�
     submit(a,pos);
     tick(6000);
   }
+  assert.equal(state().fullCardPending,false);
   const end = command('finish');
   assert.deepEqual(end.awards.total,[]);
   assert.deepEqual(end.ranking.map(t=>t.bingo),[3*4+2*5,0]);
@@ -241,10 +316,12 @@ test('Пауза во время трека и после, снятие и ош�
   const { songs, order } = start('bingo');
   const title = songs.find(s => s.id === order[0]).title;
   command('play', { number: 1, duration: 2 });
+  assert.throws(() => command('shuffle'));
   const mark = view(a).card.indexOf(title);
   submit(a, mark);
   tick(1000);
   command('pause');
+  assert.throws(() => command('shuffle'));
   tick(9000);
   const restart = command('resume');
   assert.equal(restart.musicEnd - restart.now, 2000);
@@ -258,7 +335,9 @@ test('Пауза во время трека и после, снятие и ош�
   assert.equal(extra.deadline - extra.now, 1000);
   submit(a, null);
   submit(b, (view(b).card.indexOf(title) + 1) % 12);
-  tick(3000);
+  tick(1000);
+  assert.throws(() => command('shuffle'));
+  tick(2000);
   for (const t of [a, b]) {
     assert.equal(view(t).value, null);
     assert.deepEqual(view(t).marked, []);

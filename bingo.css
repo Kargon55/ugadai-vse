@@ -50,7 +50,10 @@ dialog.bingo-player[open] {
   .bingo-play .bingo-board { height:clamp(260px,calc(100dvh - 220px),118vw); }
 }
 .bingo-play [data-status] { font-variant-numeric:tabular-nums; text-align:center; }
-.bingo-play [data-status]:empty { display:none; }
+.bingo-play [data-status]:empty, .bingo-play [data-shuffled]:empty { display:none; }
+.bingo-play #full-card-winners { overflow-wrap:anywhere; max-height:30dvh; overflow:auto; }
+.bingo-play [data-full-card] .bingo-controls { flex-wrap:wrap; }
+.bingo-play [data-full-card] .btn { flex:1 1 auto; font-size:16px; padding:12px; }
 .bingo-play .bingo-awards {
   width:min(100%,1140px); max-height:16dvh; overflow:auto; overflow-wrap:anywhere;
   padding:10px 14px; border-left:5px solid var(--accent); background:#fff4ce; color:#161b1a;

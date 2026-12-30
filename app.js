@@ -690,7 +690,7 @@ function displayRound() {
   if(live.phase==='rules') return roundRules();
   if(kind==='bingo') {
     board=runBingo({root,songs:live.songs,defaultDuration:live.durations.bingo,state:live,command,
-      exit:()=>guard(leaveGame),finish:()=>guard(async()=>{await command('finish');menu();})});
+      exit:()=>guard(leaveGame),finish:menu});
   } else {
     if(window.AudioContext) {
       sound??=new AudioContext();

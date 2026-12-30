@@ -11,6 +11,8 @@ window.runBingo = function runBingo({ root, songs, defaultDuration, state, comma
         <span data-count></span>
         <span data-status role="status"></span>
         <button class="btn primary" data-resume hidden>Продолжить</button>
+        <span class="host-only" data-shuffled role="status"></span>
+        <button type="button" class="btn host-only" data-shuffle>Перемешать номера</button>
         <button type="button" class="btn" data-check>Сыгранные песни</button>
       </footer>
       <div class="host-only bingo-awards" role="status" hidden></div>
@@ -35,8 +37,17 @@ window.runBingo = function runBingo({ root, songs, defaultDuration, state, comma
         </div>
         <div class="host-only bingo-awards" role="status" hidden></div>
       </dialog>
-      <dialog><h2>Сыгранные песни</h2><ol></ol>
+      <dialog data-history><h2>Сыгранные песни</h2><ol></ol>
         <button type="button" class="btn primary" data-close>Вернуться на поле</button></dialog>
+      <dialog class="host-only" data-full-card aria-labelledby="full-card-title" aria-describedby="full-card-winners">
+        <h2 id="full-card-title">Полная карточка</h2>
+        <p id="full-card-winners"></p>
+        <p>Завершить лото и сохранить итоги раунда?</p>
+        <div class="bingo-controls">
+          <button type="button" class="btn primary" data-continue autofocus>Продолжить лото</button>
+          <button type="button" class="btn" data-end>Завершить лото</button>
+        </div>
+      </dialog>
     </section>`;
   const find = selector => root.querySelector(selector);
   const board = find('.bingo-board');
@@ -44,7 +55,12 @@ window.runBingo = function runBingo({ root, songs, defaultDuration, state, comma
   const player = find('.bingo-player');
   const ring = find('[data-ring]');
   const time = find('[data-time]');
-  const dialog = find('dialog:not(.bingo-player)');
+  const dialog = find('[data-history]');
+  const shuffle = find('[data-shuffle]');
+  const shuffled = find('[data-shuffled]');
+  const fullCard = find('[data-full-card]');
+  const proceed = find('[data-continue]');
+  const endLoto = find('[data-end]');
   const check = find('[data-check]');
   const resume = find('[data-resume]');
   const replay = find('[data-replay]');
@@ -52,7 +68,7 @@ window.runBingo = function runBingo({ root, songs, defaultDuration, state, comma
   const confirmation = find('[data-confirm]');
   const statuses = root.querySelectorAll('.bingo-play [data-status]');
   const awards = root.querySelectorAll('.bingo-awards');
-  let selected, audio, timer, destroyed = false, pending = false, firstPlay = false;
+  let selected, audio, timer, noticeTimer, destroyed = false, pending = false, firstPlay = false;
   const locked = () => ['open', 'paused', 'grace'].includes(state.phase);
   const songAt = n => byId.get(state.order[n - 1]);
 
@@ -74,7 +90,9 @@ window.runBingo = function runBingo({ root, songs, defaultDuration, state, comma
     }
     const count = `Сыграно ${played.length} из ${state.order.length}`;
     if (find('[data-count]').textContent !== count) find('[data-count]').textContent = count;
-    check.disabled = !played.length;
+    check.disabled = !played.length || pending;
+    shuffle.disabled = locked() || pending || state.fullCardPending || state.order.length - played.length < 2;
+    find('[data-menu]').disabled = pending;
     find('[data-finish]').disabled = locked() || pending;
     resume.hidden = !paused;
     resume.disabled = back.disabled = find('[data-confirm-close]').disabled = pending;
@@ -88,6 +106,15 @@ window.runBingo = function runBingo({ root, songs, defaultDuration, state, comma
     for (const el of awards) {
       if (el.textContent !== notice) el.textContent = notice;
       el.hidden = !notice;
+    }
+    proceed.disabled = endLoto.disabled = pending;
+    if (fullCard.open && (!state.fullCardPending || fullCard.dataset.turn !== state.turn)) fullCard.close();
+    if (state.fullCardPending && !pending && !player.open && !dialog.open && !fullCard.open) {
+      const teams = state.awards.total;
+      find('#full-card-winners').textContent = (teams.length === 1 ? 'Все 12 песен отметила команда «' : 'Все 12 песен отметили команды «')
+        + teams.join('», «') + '».';
+      fullCard.dataset.turn = state.turn;
+      fullCard.showModal();
     }
   }
 
@@ -152,6 +179,7 @@ window.runBingo = function runBingo({ root, songs, defaultDuration, state, comma
     selected = n;
     firstPlay = mode !== 'repeat';
     const song = songAt(n);
+    const turn = state.turn;
     number.textContent = n;
     number.setAttribute('aria-label', `Повторить номер ${n}. Escape — на поле`);
     if (!player.open) player.showModal();
@@ -209,7 +237,7 @@ window.runBingo = function runBingo({ root, songs, defaultDuration, state, comma
       const length = Math.min(end, track.duration) - start;
       if (!Number.isFinite(length) || length <= 0) return failed();
       if (mode === 'new') {
-        const accepted = await send('play', {number:n, duration:length});
+        const accepted = await send('play', {number:n, duration:length, turn});
         if (track !== audio) return;
         if (!accepted || state.phase !== 'open' || state.number !== n) return ended();
       }
@@ -254,19 +282,52 @@ window.runBingo = function runBingo({ root, songs, defaultDuration, state, comma
     }
     dialog.showModal();
   };
-  dialog.onclose = () => dialog.querySelector('ol').replaceChildren();
+  dialog.onclose = () => {
+    dialog.querySelector('ol').replaceChildren();
+    if (!destroyed) render();
+  };
+  shuffle.onclick = async () => {
+    const turn = state.turn;
+    if (!confirm('Перемешать номера оставшихся песен? Сыгранные номера и карточки команд сохранятся.')) return;
+    clearTimeout(noticeTimer);
+    shuffled.textContent = '';
+    if (await send('shuffle', {turn})) {
+      shuffled.textContent = 'Номера перемешаны';
+      noticeTimer = setTimeout(() => { shuffled.textContent = ''; }, 2500);
+    }
+    shuffle.focus({preventScroll:true});
+  };
+  async function decide(action, turn) {
+    if (pending) return;
+    const n = state.number;
+    if (!await send(action, {turn})) {
+      if (fullCard.open) proceed.focus();
+      return;
+    }
+    if (action === 'finish') finish();
+    else board.children[n - 1]?.focus({preventScroll:true});
+  }
+  endLoto.onclick = () => decide('finish', fullCard.dataset.turn);
+  proceed.onclick = () => decide('continueLoto', fullCard.dataset.turn);
+  fullCard.oncancel = event => {
+    event.preventDefault();
+    proceed.click();
+  };
   find('[data-close]').onclick = () => dialog.close();
   find('[data-menu]').onclick = () => exit();
   find('[data-finish]').onclick = () => {
-    if (confirm('Завершить «Караоке лото»? Итоги раунда сохранятся.')) finish();
+    const turn = state.turn;
+    if (confirm('Завершить «Караоке лото»? Итоги раунда сохранятся.')) decide('finish', turn);
   };
   return {
     update,
     destroy() {
       destroyed = true;
+      clearTimeout(noticeTimer);
       stop();
       player.close();
       dialog.close();
+      fullCard.close();
     }
   };
 };
