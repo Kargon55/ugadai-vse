@@ -55,6 +55,7 @@ function settleLoto(r,teams) {
     if (!scoring) continue;
     if (card.marked.length===card.songs.length) {
       r.awards.total.push(team.name);
+      r.fullCardPending=true;
       continue;
     }
     for (const [key,lines] of Object.entries(combinations)) {
@@ -244,11 +245,28 @@ function hostCommand(g,d,now,snapshot) {
       r.phase='grace';
       break;
     case 'next': case 'prev': navigate(r,g.quiz,now,d.action==='next'); break;
+    case 'shuffle': {
+      check(g.kind==='bingo' && ['idle','closed'].includes(r.phase) && !r.fullCardPending,
+        'Дождитесь возвращения на поле лото.');
+      const remaining=r.order.filter((_,i)=>!r.played.includes(i+1));
+      check(remaining.length>=2,'Для перемешивания нужны хотя бы два несыгранных номера.');
+      let mixed;
+      do { mixed=shuffle(remaining); } while(mixed.every((id,i)=>id===remaining[i]));
+      r.order=r.order.map((id,i)=>r.played.includes(i+1)?id:mixed.shift());
+      r.turn=randomUUID();
+      break;
+    }
+    case 'continueLoto':
+      check(g.kind==='bingo' && r.fullCardPending,'Предложение уже закрыто.');
+      r.fullCardPending=false;
+      r.turn=randomUUID();
+      break;
     case 'play': {
       check(g.kind==='bingo' && ['idle','closed'].includes(r.phase),'Дождитесь окончания приёма отметок.');
       const song=g.quiz.songs.find(s=>s.id===r.order[d.number-1]);
       check(song && Number.isInteger(d.number) && !r.played.includes(d.number),'Номер недоступен.');
       check(Number.isFinite(d.duration) && d.duration>0,'Неизвестная длительность.');
+      r.fullCardPending=false;
       r.number=d.number;
       r.played.push(d.number);
       r.turn=randomUUID();
@@ -259,6 +277,7 @@ function hostCommand(g,d,now,snapshot) {
     }
     case 'finish':
       check(g.kind==='bingo' && ['idle','closed'].includes(r.phase),'Дождитесь окончания приёма отметок.');
+      r.fullCardPending=false;
       r.done=true;
       r.phase='idle';
       break;
@@ -278,6 +297,7 @@ export function host(g,d,now,snapshot) {
   const state={...base(g,now),teams:g.teams.map(t=>t.name),done:r?.done,
     rounds:Object.fromEntries(Object.entries(g.rounds).map(([k,v])=>[k,v.done?'done':'active'])),
     review:!!r?.review,revisit:r?.revisit,order:r?.order,played:r?.played,
+    fullCardPending:!!r?.fullCardPending,
     count:Object.keys(r?.answers[r.number]??{}).length,
     awards:g.rounds.bingo?.awards??{row:[],column:[],total:[]}};
   if(d?.action==='beat') return state;
